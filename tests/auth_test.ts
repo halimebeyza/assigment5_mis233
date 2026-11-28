@@ -97,6 +97,8 @@ Deno.test("POST /auth/login gives the same 401 message for wrong password and un
   assertEquals(wrongPassBody.error, unknownEmailBody.error);
 });
 
+// token göndermeden ya da sahte token ile /api/tasks adresine girmeye
+// çalışınca requireAuth bunu 401 Unauthorized ile geri çevirir.
 Deno.test("protected /api/* route returns 401 when token is missing or invalid", async () => {
   const app = await freshApp();
 
@@ -111,6 +113,8 @@ Deno.test("protected /api/* route returns 401 when token is missing or invalid",
   assertEquals(await badToken.json(), { error: "unauthorized" });
 });
 
+// gerçek kayıtlı bir kullanıcı aldığı token ile /api/me adresine girince
+// içeri alınır ve doğru userId döner, 200
 Deno.test("protected /api/me route returns 200 and userId with a valid token", async () => {
   const app = await freshApp();
   const regRes = await app.request("/auth/register", {

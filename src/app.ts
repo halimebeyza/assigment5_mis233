@@ -1,9 +1,9 @@
 // Halime Beyza Eşgünoğlu, 2024502111
 import { Hono } from "hono";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
-import { users } from "./schema.ts";
+import { tasks, users } from "./schema.ts";
 import {
   checkPassword,
   createSession,
@@ -15,6 +15,13 @@ import {
 const Credentials = z.object({
   email: z.email(),
   password: z.string().min(8),
+});
+
+const TaskBody = z.object({
+  title: z.string().trim().min(1).max(100),
+  status: z.enum(["todo", "in-progress", "done"]).default("todo"),
+  priority: z.enum(["low", "medium", "high"]).default("medium"),
+  description: z.string().max(500).nullable().optional(),
 });
 
 /** Build the whole application around a database, so tests can give it their own. */
@@ -75,6 +82,76 @@ export function createApp(db: Db) {
 
   app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
+  const own = (id: number, userId: number) =>
+    and(eq(tasks.id, id), eq(tasks.userId, userId));
+
+  const parseId = (raw: string): number | null => {
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
+
+  app.get("/api/tasks", async (c) => {
+    const items = await db.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.userId, c.get("userId")));
+    return c.json({ items, page: 1, limit: 20, total: items.length });
+  });
+
+  app.post("/api/tasks", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = TaskBody.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
+    }
+
+    const [created] = await db.db
+      .insert(tasks)
+      .values({ ...parsed.data, userId: c.get("userId") })
+      .returning();
+    return c.json(created, 201);
+  });
+
+  app.get("/api/tasks/:id", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "not found" }, 404);
+
+    const [task] = await db.db
+      .select()
+      .from(tasks)
+      .where(own(id, c.get("userId")));
+    return task ? c.json(task) : c.json({ error: "not found" }, 404);
+  });
+
+  app.put("/api/tasks/:id", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "not found" }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = TaskBody.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
+    }
+
+    const [updated] = await db.db
+      .update(tasks)
+      .set(parsed.data)
+      .where(own(id, c.get("userId")))
+      .returning();
+    return updated ? c.json(updated) : c.json({ error: "not found" }, 404);
+  });
+
+  app.delete("/api/tasks/:id", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "not found" }, 404);
+
+    const [deleted] = await db.db
+      .delete(tasks)
+      .where(own(id, c.get("userId")))
+      .returning();
+    return deleted ? c.json({ ok: true }) : c.json({ error: "not found" }, 404);
+  });
+
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.
 
   app.notFound((c) => c.json({ error: "not found" }, 404));

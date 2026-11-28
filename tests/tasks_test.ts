@@ -181,6 +181,7 @@ Deno.test("GET /api/tasks paginates results (page=2, limit=2)", async () => {
 });
 
 // status=done filtresi just bitmiş görevleri getirir.
+// biri todo biri done olan 2 görev eklyip bitmişi getiriyor.
 Deno.test("GET /api/tasks filters by status", async () => {
   const app = await freshApp();
   const token = await registerAndLogin(app, "filter@example.com");
@@ -210,8 +211,8 @@ Deno.test("GET /api/tasks filters by status", async () => {
   assertEquals(body.items[0].title, "Finished task");
 });
 
-// page=abc&limit=1000 gibi bozuk parametrelerde 400, olmayan URLler
-// için 404 döner.
+// page=abc&limit=1000 gibi bozuk parametrelerde sunucu çökmeden 400,
+// /does-not-exist gibi olmayan URLler için 404 döner.
 Deno.test("bad query params return 400 and unknown routes return 404", async () => {
   const app = await freshApp();
   const token = await registerAndLogin(app, "err@example.com");

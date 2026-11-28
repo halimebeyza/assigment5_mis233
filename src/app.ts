@@ -4,7 +4,13 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { users } from "./schema.ts";
-import { checkPassword, createSession, hashPassword } from "./auth.ts";
+import {
+  checkPassword,
+  createSession,
+  type Env,
+  hashPassword,
+  requireAuth,
+} from "./auth.ts";
 
 const Credentials = z.object({
   email: z.email(),
@@ -13,7 +19,7 @@ const Credentials = z.object({
 
 /** Build the whole application around a database, so tests can give it their own. */
 export function createApp(db: Db) {
-  const app = new Hono();
+  const app = new Hono<Env>();
 
   // Worked example: a health check.
   app.get("/health", (c) => c.json({ ok: true }));
@@ -64,6 +70,10 @@ export function createApp(db: Db) {
     const token = await createSession(db, user.id);
     return c.json({ token });
   });
+
+  app.use("/api/*", requireAuth(db));
+
+  app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.
 

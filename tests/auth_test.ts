@@ -96,3 +96,40 @@ Deno.test("POST /auth/login gives the same 401 message for wrong password and un
   assertEquals(wrongPassBody.error, "invalid email or password");
   assertEquals(wrongPassBody.error, unknownEmailBody.error);
 });
+
+Deno.test("protected /api/* route returns 401 when token is missing or invalid", async () => {
+  const app = await freshApp();
+
+  const noToken = await app.request("/api/tasks");
+  assertEquals(noToken.status, 401);
+  assertEquals(await noToken.json(), { error: "unauthorized" });
+
+  const badToken = await app.request("/api/tasks", {
+    headers: { authorization: "Bearer not-a-real-token" },
+  });
+  assertEquals(badToken.status, 401);
+  assertEquals(await badToken.json(), { error: "unauthorized" });
+});
+
+Deno.test("protected /api/me route returns 200 and userId with a valid token", async () => {
+  const app = await freshApp();
+  const regRes = await app.request("/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "beyza@example.com", password: "secret123" }),
+  });
+  const createdUser = await regRes.json();
+
+  const loginRes = await app.request("/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "beyza@example.com", password: "secret123" }),
+  });
+  const { token } = await loginRes.json();
+
+  const meRes = await app.request("/api/me", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assertEquals(meRes.status, 200);
+  assertEquals(await meRes.json(), { userId: createdUser.id });
+});

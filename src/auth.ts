@@ -1,6 +1,7 @@
-// STUDENT NAME, STUDENT NUMBER
+// Halime Beyza Eşgünoğlu, 2024502111
 import bcrypt from "bcryptjs";
 import type { Db } from "./db.ts";
+import type { MiddlewareHandler } from "hono";
 
 export const hashPassword = (plain: string) => bcrypt.hash(plain, 10);
 export const checkPassword = (plain: string, hash: string) => bcrypt.compare(plain, hash);
@@ -32,3 +33,18 @@ export async function userIdFromToken(db: Db, token: string): Promise<number | n
 // TODO R3: write a Hono middleware factory `requireAuth(db)` that reads "Authorization: Bearer <token>",
 // answers 401 when it is missing or unknown (use userIdFromToken), and otherwise stores the
 // user id with c.set("userId", id) so that the routes can use it.
+export type Env = { Variables: { userId: number } };
+
+export const requireAuth = (db: Db): MiddlewareHandler<Env> => async (c, next) => {
+  const header = c.req.header("authorization") ?? "";
+  if (!header.startsWith("Bearer ")) {
+    return c.json({ error: "unauthorized" }, 401);
+  }
+  const token = header.slice("Bearer ".length).trim();
+  const id = await userIdFromToken(db, token);
+  if (id === null) {
+    return c.json({ error: "unauthorized" }, 401);
+  }
+  c.set("userId", id);
+  await next();
+};

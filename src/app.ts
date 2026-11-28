@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { users } from "./schema.ts";
-import { hashPassword } from "./auth.ts";
+import { checkPassword, createSession, hashPassword } from "./auth.ts";
 
 const Credentials = z.object({
   email: z.email(),
@@ -44,6 +44,26 @@ export function createApp(db: Db) {
   });
 
   // TODO R3: POST /auth/login
+  app.post("/auth/login", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = Credentials.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
+    }
+
+    const email = parsed.data.email.toLowerCase();
+    const [user] = await db.db
+      .select()
+      .from(users)
+      .where(eq(users.email, email));
+
+    if (!user || !(await checkPassword(parsed.data.password, user.passwordHash))) {
+      return c.json({ error: "invalid email or password" }, 401);
+    }
+
+    const token = await createSession(db, user.id);
+    return c.json({ token });
+  });
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.
 

@@ -45,3 +45,54 @@ Deno.test("POST /auth/register returns 400 on invalid body", async () => {
   assertEquals(body.error, "validation failed");
   assertEquals(Array.isArray(body.issues), true);
 });
+
+// altaki test kayıtlı kullanıcı doğru şifreyle girince
+// 200 ve boş olmayan token metni alır
+Deno.test("POST /auth/login returns a session token for valid credentials", async () => {
+  const app = await freshApp();
+  await app.request("/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "beyza@example.com", password: "secret123" }),
+  });
+
+  const res = await app.request("/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "beyza@example.com", password: "secret123" }),
+  });
+  assertEquals(res.status, 200);
+  const body = await res.json();
+  assertEquals(typeof body.token, "string");
+  assertEquals(body.token.length > 0, true);
+});
+
+//alttaki test ile yanlış şifre ve sistemde olmayan maille giriş denenince
+//ikisinde de 401 ve aynı hata mesajı döner.
+Deno.test("POST /auth/login gives the same 401 message for wrong password and unknown email", async () => {
+  const app = await freshApp();
+  await app.request("/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "beyza@example.com", password: "secret123" }),
+  });
+
+  const wrongPassword = await app.request("/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "beyza@example.com", password: "wrongpass" }),
+  });
+  assertEquals(wrongPassword.status, 401);
+  const wrongPassBody = await wrongPassword.json();
+
+  const unknownEmail = await app.request("/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "nobody@example.com", password: "secret123" }),
+  });
+  assertEquals(unknownEmail.status, 401);
+  const unknownEmailBody = await unknownEmail.json();
+
+  assertEquals(wrongPassBody.error, "invalid email or password");
+  assertEquals(wrongPassBody.error, unknownEmailBody.error);
+});

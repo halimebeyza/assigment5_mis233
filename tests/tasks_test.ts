@@ -46,6 +46,8 @@ async function registerAndLogin(
   return token;
 }
 
+//giriş yapan user sırayla görev ekleyebildi(201), listledi, okuyabildi
+// güncelleyebildi ve silebildi(200) mi bunların testi
 Deno.test("tasks CRUD works for the logged-in user", async () => {
   const app = await freshApp();
   const token = await registerAndLogin(app, "beyza@example.com");
@@ -91,6 +93,8 @@ Deno.test("tasks CRUD works for the logged-in user", async () => {
   assertEquals(await delRes.json(), { ok: true });
 });
 
+// iki farklı user var; B user, A userın görevini okumaya değiştirmeye
+// ve silmeye çalışınca ne olur, hepsinde 404 hatası alır.
 Deno.test("user B cannot read, update or delete user A's task (404 each)", async () => {
   const app = await freshApp();
   const tokenA = await registerAndLogin(app, "usera@example.com");
@@ -126,6 +130,8 @@ Deno.test("user B cannot read, update or delete user A's task (404 each)", async
   );
 });
 
+// boş başlık ve "sleeping" gibi uydurma bir durum gönderince Zod bunu
+// yakalar ve 400 + issues döner
 Deno.test("POST /api/tasks returns 400 for invalid status or empty title", async () => {
   const app = await freshApp();
   const token = await registerAndLogin(app, "beyza@example.com");
@@ -142,4 +148,83 @@ Deno.test("POST /api/tasks returns 400 for invalid status or empty title", async
   const body = await res.json();
   assertEquals(body.error, "validation failed");
   assertEquals(Array.isArray(body.issues), true);
+});
+
+//3 görev ekleyip "page=2&limit=2" isteyince 2.sayfada just 3.görev
+// gelir ve total: 3 olur
+Deno.test("GET /api/tasks paginates results (page=2, limit=2)", async () => {
+  const app = await freshApp();
+  const token = await registerAndLogin(app, "page@example.com");
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${token}`,
+  };
+
+  for (const title of ["Task 1", "Task 2", "Task 3"]) {
+    await app.request("/api/tasks", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title }),
+    });
+  }
+
+  const res = await app.request("/api/tasks?page=2&limit=2", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assertEquals(res.status, 200);
+  const body = await res.json();
+  assertEquals(body.page, 2);
+  assertEquals(body.limit, 2);
+  assertEquals(body.total, 3);
+  assertEquals(body.items.length, 1);
+  assertEquals(body.items[0].title, "Task 3");
+});
+
+// status=done filtresi just bitmiş görevleri getirir.
+Deno.test("GET /api/tasks filters by status", async () => {
+  const app = await freshApp();
+  const token = await registerAndLogin(app, "filter@example.com");
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${token}`,
+  };
+
+  await app.request("/api/tasks", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title: "Open task", status: "todo" }),
+  });
+  await app.request("/api/tasks", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title: "Finished task", status: "done" }),
+  });
+
+  const res = await app.request("/api/tasks?status=done", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assertEquals(res.status, 200);
+  const body = await res.json();
+  assertEquals(body.total, 1);
+  assertEquals(body.items.length, 1);
+  assertEquals(body.items[0].title, "Finished task");
+});
+
+// page=abc&limit=1000 gibi bozuk parametrelerde 400, olmayan URLler
+// için 404 döner.
+Deno.test("bad query params return 400 and unknown routes return 404", async () => {
+  const app = await freshApp();
+  const token = await registerAndLogin(app, "err@example.com");
+
+  const badQuery = await app.request("/api/tasks?page=abc&limit=1000", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assertEquals(badQuery.status, 400);
+  const badBody = await badQuery.json();
+  assertEquals(badBody.error, "validation failed");
+  assertEquals(Array.isArray(badBody.issues), true);
+
+  const missing = await app.request("/does-not-exist");
+  assertEquals(missing.status, 404);
+  assertEquals(await missing.json(), { error: "not found" });
 });

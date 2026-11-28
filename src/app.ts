@@ -1,6 +1,6 @@
 // Halime Beyza Eşgünoğlu, 2024502111
 import { Hono } from "hono";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { tasks, users } from "./schema.ts";
@@ -22,6 +22,12 @@ const TaskBody = z.object({
   status: z.enum(["todo", "in-progress", "done"]).default("todo"),
   priority: z.enum(["low", "medium", "high"]).default("medium"),
   description: z.string().max(500).nullable().optional(),
+});
+
+const ListQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(["todo", "in-progress", "done"]).optional(),
 });
 
 /** Build the whole application around a database, so tests can give it their own. */
@@ -81,6 +87,7 @@ export function createApp(db: Db) {
   app.use("/api/*", requireAuth(db));
 
   app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
+
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
   const own = (id: number, userId: number) =>
     and(eq(tasks.id, id), eq(tasks.userId, userId));
@@ -91,11 +98,29 @@ export function createApp(db: Db) {
   };
 
   app.get("/api/tasks", async (c) => {
+    const parsed = ListQuery.safeParse(c.req.query());
+    if (!parsed.success) {
+      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
+    }
+
+    const { page, limit, status } = parsed.data;
+    const filter = status
+      ? and(eq(tasks.userId, c.get("userId")), eq(tasks.status, status))
+      : eq(tasks.userId, c.get("userId"));
+
     const items = await db.db
       .select()
       .from(tasks)
-      .where(eq(tasks.userId, c.get("userId")));
-    return c.json({ items, page: 1, limit: 20, total: items.length });
+      .where(filter)
+      .limit(limit)
+      .offset((page - 1) * limit);
+
+    const [{ total }] = await db.db
+      .select({ total: count() })
+      .from(tasks)
+      .where(filter);
+
+    return c.json({ items, page, limit, total });
   });
 
   app.post("/api/tasks", async (c) => {
@@ -155,5 +180,9 @@ export function createApp(db: Db) {
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.
 
   app.notFound((c) => c.json({ error: "not found" }, 404));
+  app.onError((err, c) => {
+    console.error(err);
+    return c.json({ error: "internal error" }, 500);
+  });
   return app;
 }

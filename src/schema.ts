@@ -1,4 +1,4 @@
-// STUDENT NAME, STUDENT NUMBER
+// Halime Beyza Eşgünoğlu, 2024502111
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
@@ -20,3 +20,17 @@ export const sessions = sqliteTable("sessions", {
 
 // TODO R2: define `tasks` the same way. Status is a text column restricted to
 // "todo" | "in-progress" | "done". A task belongs to one user (userId).
+
+export const tasks = sqliteTable("tasks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull().references(() => users.id),
+  title: text("title").notNull(),
+  status: text("status", { enum: ["todo", "in-progress", "done"] })
+    .notNull()
+    .default("todo"),
+  priority: text("priority", { enum: ["low", "medium", "high"] })
+    .notNull()
+    .default("medium"),
+  description: text("description"),
+  createdAt: integer("created_at").notNull().default(sql`(strftime('%s','now'))`),
+});

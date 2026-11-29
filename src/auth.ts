@@ -33,7 +33,7 @@ export async function userIdFromToken(db: Db, token: string): Promise<number | n
 // TODO R3: write a Hono middleware factory `requireAuth(db)` that reads "Authorization: Bearer <token>",
 // answers 401 when it is missing or unknown (use userIdFromToken), and otherwise stores the
 // user id with c.set("userId", id) so that the routes can use it.
-export type Env = { Variables: { userId: number } };
+export type Env = { Variables: { userId: number; requestId: string } };
 
 export const requireAuth = (db: Db): MiddlewareHandler<Env> => async (c, next) => {
   const header = c.req.header("authorization") ?? "";

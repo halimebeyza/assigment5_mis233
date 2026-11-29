@@ -33,6 +33,20 @@ const ListQuery = z.object({
 /** Build the whole application around a database, so tests can give it their own. */
 export function createApp(db: Db) {
   const app = new Hono<Env>();
+  app.use("*", async (c, next) => {
+    const requestId = crypto.randomUUID();
+    c.set("requestId", requestId);
+    c.header("x-request-id", requestId);
+    const start = performance.now();
+    await next();
+    console.log(JSON.stringify({
+      requestId,
+      method: c.req.method,
+      path: c.req.path,
+      status: c.res.status,
+      ms: Math.round(performance.now() - start),
+    }));
+  });
 
   // Worked example: a health check.
   app.get("/health", (c) => c.json({ ok: true }));
@@ -179,10 +193,13 @@ export function createApp(db: Db) {
 
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.
 
-  app.notFound((c) => c.json({ error: "not found" }, 404));
+  app.notFound((c) => c.json({ error: "not found", requestId: c.get("requestId") }, 404));
+
   app.onError((err, c) => {
     console.error(err);
-    return c.json({ error: "internal error" }, 500);
+    const requestId = c.get("requestId");
+    if (requestId) c.header("x-request-id", requestId);
+    return c.json({ error: "internal error", requestId }, 500);
   });
   return app;
 }

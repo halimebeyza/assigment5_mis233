@@ -227,5 +227,16 @@ Deno.test("bad query params return 400 and unknown routes return 404", async () 
 
   const missing = await app.request("/does-not-exist");
   assertEquals(missing.status, 404);
-  assertEquals(await missing.json(), { error: "not found" });
+  const missingBody = await missing.json();
+  assertEquals(missingBody.error, "not found");
+  assertEquals(missingBody.requestId, missing.headers.get("x-request-id"));
+});
+
+Deno.test("every response includes an x-request-id header", async () => {
+  const app = await freshApp();
+  const res = await app.request("/health");
+  assertEquals(res.status, 200);
+  const reqId = res.headers.get("x-request-id");
+  assertEquals(typeof reqId, "string");
+  assertEquals((reqId ?? "").length > 0, true);
 });

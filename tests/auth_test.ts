@@ -137,3 +137,31 @@ Deno.test("protected /api/me route returns 200 and userId with a valid token", a
   assertEquals(meRes.status, 200);
   assertEquals(await meRes.json(), { userId: createdUser.id });
 });
+
+Deno.test("POST /auth/login returns 429 with Retry-After after 5 failed attempts", async () => {
+  const app = await freshApp();
+  await app.request("/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "limit@example.com", password: "secret123" }),
+  });
+
+  for (let i = 0; i < 5; i++) {
+    const bad = await app.request("/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "limit@example.com", password: "wrongpass" }),
+    });
+    assertEquals(bad.status, 401);
+  }
+
+  // 6th attempt is blocked with 429 even with the correct password
+  const blocked = await app.request("/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "limit@example.com", password: "secret123" }),
+  });
+  assertEquals(blocked.status, 429);
+  const retryAfter = Number(blocked.headers.get("retry-after"));
+  assertEquals(retryAfter >= 1 && retryAfter <= 60, true);
+});

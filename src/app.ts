@@ -32,6 +32,7 @@ const ListQuery = z.object({
 
 /** Build the whole application around a database, so tests can give it their own. */
 export function createApp(db: Db) {
+  const loginFails = new Map<string, { count: number; resetAt: number }>();
   const app = new Hono<Env>();
   app.use("*", async (c, next) => {
     const requestId = crypto.randomUUID();
@@ -94,15 +95,29 @@ export function createApp(db: Db) {
     }
 
     const email = parsed.data.email.toLowerCase();
+    const now = Date.now();
+    const failEntry = loginFails.get(email);
+    if (failEntry && failEntry.resetAt > now && failEntry.count >= 5) {
+      const retryAfter = Math.max(1, Math.ceil((failEntry.resetAt - now) / 1000));
+      c.header("retry-after", String(retryAfter));
+      return c.json({ error: "too many failed login attempts" }, 429);
+    }
+
     const [user] = await db.db
       .select()
       .from(users)
       .where(eq(users.email, email));
 
     if (!user || !(await checkPassword(parsed.data.password, user.passwordHash))) {
+      if (!failEntry || failEntry.resetAt <= now) {
+        loginFails.set(email, { count: 1, resetAt: now + 60_000 });
+      } else {
+        failEntry.count += 1;
+      }
       return c.json({ error: "invalid email or password" }, 401);
     }
 
+    loginFails.delete(email);
     const token = await createSession(db, user.id);
     return c.json({ token });
   });

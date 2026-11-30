@@ -1,6 +1,6 @@
 // Halime Beyza Eşgünoğlu, 2024502111
 import { Hono } from "hono";
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { tasks, users } from "./schema.ts";
@@ -50,6 +50,15 @@ export function createApp(db: Db) {
 
   // Worked example: a health check.
   app.get("/health", (c) => c.json({ ok: true }));
+  app.get("/healthz", (c) => c.json({ ok: true }));
+  app.get("/readyz", async (c) => {
+    try {
+      await db.db.run(sql`SELECT 1`);
+      return c.json({ ready: true });
+    } catch {
+      return c.json({ ready: false }, 503);
+    }
+  });
 
   app.post("/auth/register", async (c) => {
     const body = await c.req.json().catch(() => ({}));

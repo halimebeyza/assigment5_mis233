@@ -1,6 +1,6 @@
 // Halime Beyza Eşgünoğlu, 2024502111
 import { Hono } from "hono";
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { tasks, users } from "./schema.ts";
@@ -79,10 +79,18 @@ export function createApp(db: Db, options: AppOptions = {}) {
     }
 
     const passwordHash = await hashPassword(parsed.data.password);
-    const [created] = await db.db
-      .insert(users)
-      .values({ email, passwordHash })
-      .returning({ id: users.id, email: users.email });
+    const created = await db.db.transaction(async (tx) => {
+      const [user] = await tx
+        .insert(users)
+        .values({ email, passwordHash })
+        .returning({ id: users.id, email: users.email });
+      await tx.insert(tasks).values({
+        userId: user.id,
+        title: "Welcome!",
+        description: "First task created automatically on registration",
+      });
+      return user;
+    });
 
     return c.json(created, 201);
   });
@@ -129,7 +137,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
   const own = (id: number, userId: number) =>
-    and(eq(tasks.id, id), eq(tasks.userId, userId));
+    and(eq(tasks.id, id), eq(tasks.userId, userId), isNull(tasks.deletedAt));
 
   const parseId = (raw: string): number | null => {
     const n = Number(raw);
@@ -146,8 +154,12 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
     const { page, limit, status } = parsed.data;
     const filter = status
-      ? and(eq(tasks.userId, c.get("userId")), eq(tasks.status, status))
-      : eq(tasks.userId, c.get("userId"));
+      ? and(
+        eq(tasks.userId, c.get("userId")),
+        eq(tasks.status, status),
+        isNull(tasks.deletedAt),
+      )
+      : and(eq(tasks.userId, c.get("userId")), isNull(tasks.deletedAt));
 
     const items = await db.db
       .select()
@@ -228,13 +240,36 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
     const userId = c.get("userId");
     const [deleted] = await db.db
-      .delete(tasks)
+      .update(tasks)
+      .set({ deletedAt: Math.floor(Date.now() / 1000) })
       .where(own(id, userId))
       .returning();
     if (!deleted) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
     return c.json({ ok: true });
+  });
+
+  app.post("/api/tasks/:id/restore", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "not found" }, 404);
+
+    const userId = c.get("userId");
+    const [restored] = await db.db
+      .update(tasks)
+      .set({ deletedAt: null })
+      .where(
+        and(
+          eq(tasks.id, id),
+          eq(tasks.userId, userId),
+          isNotNull(tasks.deletedAt),
+        ),
+      )
+      .returning();
+    if (!restored) return c.json({ error: "not found" }, 404);
+
+    if (kv) await kv.delete(taskCacheKey(userId, id));
+    return c.json(restored);
   });
 
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.

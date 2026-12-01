@@ -32,5 +32,6 @@ export const tasks = sqliteTable("tasks", {
     .notNull()
     .default("medium"),
   description: text("description"),
+  deletedAt: integer("deleted_at"),
   createdAt: integer("created_at").notNull().default(sql`(strftime('%s','now'))`),
 });

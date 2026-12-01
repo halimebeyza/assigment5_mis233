@@ -68,7 +68,7 @@ Deno.test("tasks CRUD works for the logged-in user", async () => {
   const listRes = await app.request("/api/tasks", { headers: auth });
   assertEquals(listRes.status, 200);
   const list = await listRes.json();
-  assertEquals(list.items.length, 1);
+  assertEquals(list.items.length, 2);
 
   // Get one
   const getRes = await app.request(`/api/tasks/${created.id}`, { headers: auth });
@@ -160,7 +160,7 @@ Deno.test("GET /api/tasks paginates results (page=2, limit=2)", async () => {
     authorization: `Bearer ${token}`,
   };
 
-  for (const title of ["Task 1", "Task 2", "Task 3"]) {
+  for (const title of ["Task 1", "Task 2"]) {
     await app.request("/api/tasks", {
       method: "POST",
       headers,
@@ -177,7 +177,7 @@ Deno.test("GET /api/tasks paginates results (page=2, limit=2)", async () => {
   assertEquals(body.limit, 2);
   assertEquals(body.total, 3);
   assertEquals(body.items.length, 1);
-  assertEquals(body.items[0].title, "Task 3");
+  assertEquals(body.items[0].title, "Task 2");
 });
 
 // status=done filtresi just bitmiş görevleri getirir.

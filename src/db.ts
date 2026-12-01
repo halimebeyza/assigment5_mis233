@@ -35,6 +35,7 @@ export async function migrate({ client }: Db) {
          status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in-progress', 'done')),
          priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high')),
          description TEXT,
+         deleted_at INTEGER,
          created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
        )`,
   ]);

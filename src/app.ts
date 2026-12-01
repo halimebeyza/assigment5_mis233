@@ -31,7 +31,8 @@ const ListQuery = z.object({
 });
 
 /** Build the whole application around a database, so tests can give it their own. */
-export function createApp(db: Db) {
+export type AppOptions = { kv?: Deno.Kv; onTaskDbRead?: () => void };
+export function createApp(db: Db, options: AppOptions = {}) {
   const loginFails = new Map<string, { count: number; resetAt: number }>();
   const app = new Hono<Env>();
   app.use("*", async (c, next) => {
@@ -134,6 +135,8 @@ export function createApp(db: Db) {
     const n = Number(raw);
     return Number.isInteger(n) && n > 0 ? n : null;
   };
+  const kv = options.kv;
+  const taskCacheKey = (userId: number, id: number) => ["task", userId, id] as const;
 
   app.get("/api/tasks", async (c) => {
     const parsed = ListQuery.safeParse(c.req.query());
@@ -179,11 +182,22 @@ export function createApp(db: Db) {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "not found" }, 404);
 
+    const userId = c.get("userId");
+    const key = taskCacheKey(userId, id);
+    if (kv) {
+      const hit = await kv.get(key);
+      if (hit.value) return c.json(hit.value);
+    }
+
+    options.onTaskDbRead?.();
     const [task] = await db.db
       .select()
       .from(tasks)
-      .where(own(id, c.get("userId")));
-    return task ? c.json(task) : c.json({ error: "not found" }, 404);
+      .where(own(id, userId));
+    if (!task) return c.json({ error: "not found" }, 404);
+
+    if (kv) await kv.set(key, task, { expireIn: 60_000 });
+    return c.json(task);
   });
 
   app.put("/api/tasks/:id", async (c) => {
@@ -196,23 +210,31 @@ export function createApp(db: Db) {
       return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
     }
 
+    const userId = c.get("userId");
     const [updated] = await db.db
       .update(tasks)
       .set(parsed.data)
-      .where(own(id, c.get("userId")))
+      .where(own(id, userId))
       .returning();
-    return updated ? c.json(updated) : c.json({ error: "not found" }, 404);
+    if (!updated) return c.json({ error: "not found" }, 404);
+
+    if (kv) await kv.delete(taskCacheKey(userId, id));
+    return c.json(updated);
   });
 
   app.delete("/api/tasks/:id", async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "not found" }, 404);
 
+    const userId = c.get("userId");
     const [deleted] = await db.db
       .delete(tasks)
-      .where(own(id, c.get("userId")))
+      .where(own(id, userId))
       .returning();
-    return deleted ? c.json({ ok: true }) : c.json({ error: "not found" }, 404);
+    if (!deleted) return c.json({ error: "not found" }, 404);
+
+    if (kv) await kv.delete(taskCacheKey(userId, id));
+    return c.json({ ok: true });
   });
 
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.

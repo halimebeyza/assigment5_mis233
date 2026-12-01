@@ -1,7 +1,7 @@
 {
   "tasks": {
-    "dev": "deno run -A --watch src/main.ts",
-    "start": "deno run -A src/main.ts",
+    "dev": "deno run -A --unstable-cron --watch src/main.ts",
+    "start": "deno run -A --unstable-cron src/main.ts",
     "start:prod": "deno run -A --env-file=.env.production src/main.ts",
     "test:env": "deno test -A --env-file=.env.test",
     "test": "deno test -A",
@@ -27,5 +27,6 @@
   },
   "lint": {
     "exclude": ["ui/"]
-  }
+  },
+  "unstable": ["cron"]
 }

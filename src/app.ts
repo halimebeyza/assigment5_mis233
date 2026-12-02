@@ -37,6 +37,7 @@ export type AppOptions = {
   kv?: Deno.Kv;
   pool?: SqlitePool;
   adminEmail?: string;
+  uploadDir?: string;
   onTaskDbRead?: () => void;
 };
 export function createApp(db: Db, options: AppOptions = {}) {
@@ -180,6 +181,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
     return Number.isInteger(n) && n > 0 ? n : null;
   };
   const kv = options.kv;
+  const uploadDir = options.uploadDir ?? "./uploads";
   const withTaskDb = <R>(fn: (orm: Db["db"]) => Promise<R>): Promise<R> =>
     options.pool ? options.pool.useDb(fn) : fn(db.db);
   const taskCacheKey = (userId: number, id: number) => ["task", userId, id] as const;
@@ -322,6 +324,53 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
     return c.json(restored);
+  });
+
+  app.post("/api/tasks/:id/attachment", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "not found" }, 404);
+
+    const userId = c.get("userId");
+    const [task] = await withTaskDb((orm) =>
+      orm.select().from(tasks).where(own(id, userId))
+    );
+    if (!task) return c.json({ error: "not found" }, 404);
+
+    const form = await c.req.parseBody();
+    const f = form["file"];
+    if (!(f instanceof File)) return c.json({ error: "file required" }, 400);
+    if (f.size > 1_000_000) return c.json({ error: "too large" }, 413);
+    if (!["image/png", "image/jpeg"].includes(f.type)) {
+      return c.json({ error: "type not allowed" }, 415);
+    }
+
+    const ext = f.type === "image/png" ? "png" : "jpg";
+    const filename = `${crypto.randomUUID()}.${ext}`;
+    await Deno.mkdir(uploadDir, { recursive: true });
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    await Deno.writeFile(`${uploadDir}/${filename}`, bytes);
+
+    await withTaskDb((orm) =>
+      orm.update(tasks).set({ attachment: filename }).where(own(id, userId))
+    );
+    if (kv) await kv.delete(taskCacheKey(userId, id));
+
+    return c.json({ attachment: filename, size: f.size, type: f.type });
+  });
+
+  app.get("/api/tasks/:id/attachment", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "not found" }, 404);
+
+    const userId = c.get("userId");
+    const [task] = await withTaskDb((orm) =>
+      orm.select().from(tasks).where(own(id, userId))
+    );
+    if (!task || !task.attachment) return c.json({ error: "not found" }, 404);
+
+    const bytes = await Deno.readFile(`${uploadDir}/${task.attachment}`);
+    const contentType = task.attachment.endsWith(".png") ? "image/png" : "image/jpeg";
+    return new Response(bytes, { headers: { "content-type": contentType } });
   });
 
   // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.

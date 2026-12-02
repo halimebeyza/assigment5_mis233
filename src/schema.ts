@@ -1,5 +1,5 @@
 // Halime Beyza Eşgünoğlu, 2024502111
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 // Worked example: the users table.
@@ -34,4 +34,6 @@ export const tasks = sqliteTable("tasks", {
   description: text("description"),
   deletedAt: integer("deleted_at"),
   createdAt: integer("created_at").notNull().default(sql`(strftime('%s','now'))`),
-});
+}, (table) => [
+  index("idx_tasks_user_status").on(table.userId, table.status),
+]);

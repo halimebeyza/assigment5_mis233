@@ -11,6 +11,7 @@ import {
   type Env,
   hashPassword,
   requireAuth,
+  requireRole,
 } from "./auth.ts";
 
 const Credentials = z.object({
@@ -35,6 +36,7 @@ const ListQuery = z.object({
 export type AppOptions = {
   kv?: Deno.Kv;
   pool?: SqlitePool;
+  adminEmail?: string;
   onTaskDbRead?: () => void;
 };
 export function createApp(db: Db, options: AppOptions = {}) {
@@ -84,10 +86,14 @@ export function createApp(db: Db, options: AppOptions = {}) {
     }
 
     const passwordHash = await hashPassword(parsed.data.password);
+    const adminEmail = (options.adminEmail ?? Deno.env.get("ADMIN_EMAIL") ?? "")
+      .trim()
+      .toLowerCase();
+    const role = adminEmail && email === adminEmail ? "admin" : "user";
     const created = await db.db.transaction(async (tx) => {
       const [user] = await tx
         .insert(users)
-        .values({ email, passwordHash })
+        .values({ email, passwordHash, role })
         .returning({ id: users.id, email: users.email });
       await tx.insert(tasks).values({
         userId: user.id,
@@ -152,6 +158,17 @@ export function createApp(db: Db, options: AppOptions = {}) {
       summary[row.status] = row.n;
     }
     return c.json(summary);
+  });
+  app.get("/api/admin/users", requireRole("admin"), async (c) => {
+    const list = await db.db
+      .select({
+        id: users.id,
+        email: users.email,
+        role: users.role,
+        createdAt: users.createdAt,
+      })
+      .from(users);
+    return c.json({ users: list });
   });
 
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.

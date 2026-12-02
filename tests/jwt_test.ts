@@ -17,7 +17,9 @@ Deno.test("JWT rejects tampered token with 401", async () => {
   })).json();
 
   // Change the last character of the JWT signature
-  const tampered = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
+  const idx = token.length - 5;
+  const tampered = token.slice(0, idx) + (token[idx] === "a" ? "b" : "a") +
+    token.slice(idx + 1);
   const res = await app.request("/api/me", {
     headers: { authorization: `Bearer ${tampered}` },
   });

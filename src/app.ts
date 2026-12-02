@@ -1,10 +1,6 @@
 // Halime Beyza Eşgünoğlu, 2024502111
-import { Hono } from "hono";
+import { OpenAPIHono } from "@hono/zod-openapi";
 import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
-import { z } from "zod";
-import type { Db } from "./db.ts";
-import type { SqlitePool } from "./pool.ts";
-import { tasks, users } from "./schema.ts";
 import {
   checkPassword,
   type Env,
@@ -14,26 +10,11 @@ import {
   signToken,
   verifyToken,
 } from "./auth.ts";
+import type { Db } from "./db.ts";
+import { routes, SWAGGER_HTML, type TaskRecord } from "./openapi.ts";
+import type { SqlitePool } from "./pool.ts";
+import { tasks, users } from "./schema.ts";
 
-const Credentials = z.object({
-  email: z.email(),
-  password: z.string().min(8),
-});
-
-const TaskBody = z.object({
-  title: z.string().trim().min(1).max(100),
-  status: z.enum(["todo", "in-progress", "done"]).default("todo"),
-  priority: z.enum(["low", "medium", "high"]).default("medium"),
-  description: z.string().max(500).nullable().optional(),
-});
-
-const ListQuery = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  status: z.enum(["todo", "in-progress", "done"]).optional(),
-});
-
-/** Build the whole application around a database, so tests can give it their own. */
 export type AppOptions = {
   kv?: Deno.Kv;
   pool?: SqlitePool;
@@ -41,6 +22,8 @@ export type AppOptions = {
   uploadDir?: string;
   onTaskDbRead?: () => void;
 };
+
+/** Build the whole application around a database, so tests can give it their own. */
 export function createApp(db: Db, options: AppOptions = {}) {
   const loginFails = new Map<string, { count: number; resetAt: number }>();
   const sockets = new Map<number, Set<WebSocket>>();
@@ -55,7 +38,24 @@ export function createApp(db: Db, options: AppOptions = {}) {
       }
     }
   };
-  const app = new Hono<Env>();
+
+  const app = new OpenAPIHono<Env>({
+    defaultHook: (result, c) => {
+      if (!result.success) {
+        return c.json(
+          { error: "validation failed", issues: result.error.issues },
+          400,
+        );
+      }
+    },
+  });
+
+  app.openAPIRegistry.registerComponent("securitySchemes", "Bearer", {
+    type: "http",
+    scheme: "bearer",
+    bearerFormat: "JWT",
+  });
+
   app.use("*", async (c, next) => {
     const requestId = crypto.randomUUID();
     c.set("requestId", requestId);
@@ -71,8 +71,13 @@ export function createApp(db: Db, options: AppOptions = {}) {
     }));
   });
 
-  // Worked example: a health check.
-  app.get("/health", (c) => c.json({ ok: true }));
+  app.doc("/openapi.json", {
+    openapi: "3.0.0",
+    info: { title: "Tasks API", version: "1.0.0" },
+  });
+  app.get("/docs", (c) => c.html(SWAGGER_HTML));
+
+  app.openapi(routes.health, (c) => c.json({ ok: true }, 200));
   app.get("/healthz", (c) => c.json({ ok: true }));
   app.get("/readyz", async (c) => {
     try {
@@ -82,6 +87,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
       return c.json({ ready: false }, 503);
     }
   });
+
   app.get("/ws", async (c) => {
     const verified = await verifyToken(c.req.query("token") ?? "");
     if (!verified) return c.json({ error: "unauthorized" }, 401);
@@ -104,14 +110,9 @@ export function createApp(db: Db, options: AppOptions = {}) {
     return response;
   });
 
-  app.post("/auth/register", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const parsed = Credentials.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
-    }
-
-    const email = parsed.data.email.toLowerCase();
+  app.openapi(routes.register, async (c) => {
+    const data = c.req.valid("json");
+    const email = data.email.toLowerCase();
     const [existing] = await db.db
       .select({ id: users.id })
       .from(users)
@@ -120,11 +121,12 @@ export function createApp(db: Db, options: AppOptions = {}) {
       return c.json({ error: "email already registered" }, 409);
     }
 
-    const passwordHash = await hashPassword(parsed.data.password);
+    const passwordHash = await hashPassword(data.password);
     const adminEmail = (options.adminEmail ?? Deno.env.get("ADMIN_EMAIL") ?? "")
       .trim()
       .toLowerCase();
     const role = adminEmail && email === adminEmail ? "admin" : "user";
+
     const created = await db.db.transaction(async (tx) => {
       const [user] = await tx
         .insert(users)
@@ -141,15 +143,9 @@ export function createApp(db: Db, options: AppOptions = {}) {
     return c.json(created, 201);
   });
 
-  // TODO R3: POST /auth/login
-  app.post("/auth/login", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const parsed = Credentials.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
-    }
-
-    const email = parsed.data.email.toLowerCase();
+  app.openapi(routes.login, async (c) => {
+    const data = c.req.valid("json");
+    const email = data.email.toLowerCase();
     const now = Date.now();
     const failEntry = loginFails.get(email);
     if (failEntry && failEntry.resetAt > now && failEntry.count >= 5) {
@@ -163,7 +159,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
       .from(users)
       .where(eq(users.email, email));
 
-    if (!user || !(await checkPassword(parsed.data.password, user.passwordHash))) {
+    if (!user || !(await checkPassword(data.password, user.passwordHash))) {
       if (!failEntry || failEntry.resetAt <= now) {
         loginFails.set(email, { count: 1, resetAt: now + 60_000 });
       } else {
@@ -174,13 +170,14 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
     loginFails.delete(email);
     const token = await signToken(user.id, user.role);
-    return c.json({ token });
+    return c.json({ token }, 200);
   });
 
   app.use("/api/*", requireAuth());
 
-  app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
-  app.get("/api/me/summary", async (c) => {
+  app.openapi(routes.me, (c) => c.json({ userId: c.get("userId") }, 200));
+
+  app.openapi(routes.summary, async (c) => {
     const userId = c.get("userId");
     const rows = await db.db
       .select({ status: tasks.status, n: count() })
@@ -192,9 +189,11 @@ export function createApp(db: Db, options: AppOptions = {}) {
     for (const row of rows) {
       summary[row.status] = row.n;
     }
-    return c.json(summary);
+    return c.json(summary, 200);
   });
-  app.get("/api/admin/users", requireRole("admin"), async (c) => {
+
+  app.use("/api/admin/*", requireRole("admin"));
+  app.openapi(routes.adminUsers, async (c) => {
     const list = await db.db
       .select({
         id: users.id,
@@ -203,10 +202,9 @@ export function createApp(db: Db, options: AppOptions = {}) {
         createdAt: users.createdAt,
       })
       .from(users);
-    return c.json({ users: list });
+    return c.json({ users: list }, 200);
   });
 
-  // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
   const own = (id: number, userId: number) =>
     and(eq(tasks.id, id), eq(tasks.userId, userId), isNull(tasks.deletedAt));
 
@@ -220,13 +218,8 @@ export function createApp(db: Db, options: AppOptions = {}) {
     options.pool ? options.pool.useDb(fn) : fn(db.db);
   const taskCacheKey = (userId: number, id: number) => ["task", userId, id] as const;
 
-  app.get("/api/tasks", async (c) => {
-    const parsed = ListQuery.safeParse(c.req.query());
-    if (!parsed.success) {
-      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
-    }
-
-    const { page, limit, status } = parsed.data;
+  app.openapi(routes.listTasks, async (c) => {
+    const { page, limit, status } = c.req.valid("query");
     const filter = status
       ? and(
         eq(tasks.userId, c.get("userId")),
@@ -251,76 +244,59 @@ export function createApp(db: Db, options: AppOptions = {}) {
       return { items: rows, total };
     });
 
-    return c.json({ items, page, limit, total });
+    return c.json({ items, page, limit, total }, 200);
   });
 
-  app.post("/api/tasks", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const parsed = TaskBody.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
-    }
-
+  app.openapi(routes.createTask, async (c) => {
+    const data = c.req.valid("json");
     const [created] = await withTaskDb((orm) =>
       orm
         .insert(tasks)
-        .values({ ...parsed.data, userId: c.get("userId") })
+        .values({ ...data, userId: c.get("userId") })
         .returning()
     );
     notifyUser(c.get("userId"), { type: "created", task: created });
     return c.json(created, 201);
   });
 
-  app.get("/api/tasks/:id", async (c) => {
+  app.openapi(routes.getTask, async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "not found" }, 404);
 
     const userId = c.get("userId");
     const key = taskCacheKey(userId, id);
     if (kv) {
-      const hit = await kv.get(key);
-      if (hit.value) return c.json(hit.value);
+      const hit = await kv.get<TaskRecord>(key);
+      if (hit.value) return c.json(hit.value, 200);
     }
 
     options.onTaskDbRead?.();
     const [task] = await withTaskDb((orm) =>
-      orm
-        .select()
-        .from(tasks)
-        .where(own(id, userId))
+      orm.select().from(tasks).where(own(id, userId))
     );
     if (!task) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.set(key, task, { expireIn: 60_000 });
-    return c.json(task);
+    return c.json(task, 200);
   });
 
-  app.put("/api/tasks/:id", async (c) => {
+  app.openapi(routes.updateTask, async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "not found" }, 404);
 
-    const body = await c.req.json().catch(() => ({}));
-    const parsed = TaskBody.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
-    }
-
+    const data = c.req.valid("json");
     const userId = c.get("userId");
     const [updated] = await withTaskDb((orm) =>
-      orm
-        .update(tasks)
-        .set(parsed.data)
-        .where(own(id, userId))
-        .returning()
+      orm.update(tasks).set(data).where(own(id, userId)).returning()
     );
     if (!updated) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
     notifyUser(userId, { type: "updated", task: updated });
-    return c.json(updated);
+    return c.json(updated, 200);
   });
 
-  app.delete("/api/tasks/:id", async (c) => {
+  app.openapi(routes.deleteTask, async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "not found" }, 404);
 
@@ -336,10 +312,10 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
     notifyUser(userId, { type: "deleted", task: deleted });
-    return c.json({ ok: true });
+    return c.json({ ok: true }, 200);
   });
 
-  app.post("/api/tasks/:id/restore", async (c) => {
+  app.openapi(routes.restoreTask, async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "not found" }, 404);
 
@@ -361,7 +337,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
     notifyUser(userId, { type: "restored", task: restored });
-    return c.json(restored);
+    return c.json(restored, 200);
   });
 
   app.post("/api/tasks/:id/attachment", async (c) => {
@@ -411,8 +387,6 @@ export function createApp(db: Db, options: AppOptions = {}) {
     return new Response(bytes, { headers: { "content-type": contentType } });
   });
 
-  // TODO R5: one error shape for every failure: { "error": "message", "issues": [...] }.
-
   app.notFound((c) => c.json({ error: "not found", requestId: c.get("requestId") }, 404));
 
   app.onError((err, c) => {
@@ -421,5 +395,6 @@ export function createApp(db: Db, options: AppOptions = {}) {
     if (requestId) c.header("x-request-id", requestId);
     return c.json({ error: "internal error", requestId }, 500);
   });
+
   return app;
 }

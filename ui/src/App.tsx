@@ -42,7 +42,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (token) load(token);
+    if (!token) return;
+    load(token);
+    const ws = new WebSocket(`ws://localhost:8000/ws?token=${token}`);
+    ws.onmessage = () => load(token);
+    return () => ws.close();
   }, [token, load]);
 
   async function auth(kind: "register" | "login") {

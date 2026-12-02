@@ -12,6 +12,7 @@ import {
   requireAuth,
   requireRole,
   signToken,
+  verifyToken,
 } from "./auth.ts";
 
 const Credentials = z.object({
@@ -42,6 +43,18 @@ export type AppOptions = {
 };
 export function createApp(db: Db, options: AppOptions = {}) {
   const loginFails = new Map<string, { count: number; resetAt: number }>();
+  const sockets = new Map<number, Set<WebSocket>>();
+
+  const notifyUser = (userId: number, event: { type: string; task: unknown }) => {
+    const set = sockets.get(userId);
+    if (!set) return;
+    const payload = JSON.stringify(event);
+    for (const ws of set) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      }
+    }
+  };
   const app = new Hono<Env>();
   app.use("*", async (c, next) => {
     const requestId = crypto.randomUUID();
@@ -68,6 +81,27 @@ export function createApp(db: Db, options: AppOptions = {}) {
     } catch {
       return c.json({ ready: false }, 503);
     }
+  });
+  app.get("/ws", async (c) => {
+    const verified = await verifyToken(c.req.query("token") ?? "");
+    if (!verified) return c.json({ error: "unauthorized" }, 401);
+
+    const { socket, response } = Deno.upgradeWebSocket(c.req.raw);
+    socket.onopen = () => {
+      let set = sockets.get(verified.userId);
+      if (!set) {
+        set = new Set();
+        sockets.set(verified.userId, set);
+      }
+      set.add(socket);
+    };
+    socket.onclose = () => {
+      const set = sockets.get(verified.userId);
+      if (!set) return;
+      set.delete(socket);
+      if (set.size === 0) sockets.delete(verified.userId);
+    };
+    return response;
   });
 
   app.post("/auth/register", async (c) => {
@@ -233,6 +267,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
         .values({ ...parsed.data, userId: c.get("userId") })
         .returning()
     );
+    notifyUser(c.get("userId"), { type: "created", task: created });
     return c.json(created, 201);
   });
 
@@ -281,6 +316,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
     if (!updated) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
+    notifyUser(userId, { type: "updated", task: updated });
     return c.json(updated);
   });
 
@@ -299,6 +335,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
     if (!deleted) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
+    notifyUser(userId, { type: "deleted", task: deleted });
     return c.json({ ok: true });
   });
 
@@ -323,6 +360,7 @@ export function createApp(db: Db, options: AppOptions = {}) {
     if (!restored) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
+    notifyUser(userId, { type: "restored", task: restored });
     return c.json(restored);
   });
 

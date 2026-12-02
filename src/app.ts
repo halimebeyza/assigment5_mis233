@@ -134,6 +134,20 @@ export function createApp(db: Db, options: AppOptions = {}) {
   app.use("/api/*", requireAuth(db));
 
   app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
+  app.get("/api/me/summary", async (c) => {
+    const userId = c.get("userId");
+    const rows = await db.db
+      .select({ status: tasks.status, n: count() })
+      .from(tasks)
+      .where(and(eq(tasks.userId, userId), isNull(tasks.deletedAt)))
+      .groupBy(tasks.status);
+
+    const summary = { todo: 0, "in-progress": 0, done: 0 };
+    for (const row of rows) {
+      summary[row.status] = row.n;
+    }
+    return c.json(summary);
+  });
 
   // TODO R4: GET/POST /api/tasks and GET/PUT/DELETE /api/tasks/:id, only for the owner.
   const own = (id: number, userId: number) =>

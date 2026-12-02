@@ -7,11 +7,11 @@ import type { SqlitePool } from "./pool.ts";
 import { tasks, users } from "./schema.ts";
 import {
   checkPassword,
-  createSession,
   type Env,
   hashPassword,
   requireAuth,
   requireRole,
+  signToken,
 } from "./auth.ts";
 
 const Credentials = z.object({
@@ -139,11 +139,11 @@ export function createApp(db: Db, options: AppOptions = {}) {
     }
 
     loginFails.delete(email);
-    const token = await createSession(db, user.id);
+    const token = await signToken(user.id, user.role);
     return c.json({ token });
   });
 
-  app.use("/api/*", requireAuth(db));
+  app.use("/api/*", requireAuth());
 
   app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
   app.get("/api/me/summary", async (c) => {

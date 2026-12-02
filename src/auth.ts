@@ -1,63 +1,59 @@
 // Halime Beyza Eşgünoğlu, 2024502111
 import bcrypt from "bcryptjs";
-import type { Db } from "./db.ts";
 import type { MiddlewareHandler } from "hono";
+import { jwtVerify, SignJWT } from "jose";
 
 export const hashPassword = (plain: string) => bcrypt.hash(plain, 10);
 export const checkPassword = (plain: string, hash: string) => bcrypt.compare(plain, hash);
-
-const SESSION_SECONDS = 60 * 60; // a session lives for one hour
-
-/** Log a user in: store a random token for them and return it. */
-export async function createSession(db: Db, userId: number): Promise<string> {
-  const token = crypto.randomUUID();
-  await db.client.execute({
-    sql:
-      "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, strftime('%s','now') + ?)",
-    args: [token, userId, SESSION_SECONDS],
-  });
-  return token;
-}
-
-/** Return the user id that owns a valid, unexpired token, or null. */
-export async function userIdFromToken(db: Db, token: string): Promise<number | null> {
-  const res = await db.client.execute({
-    sql:
-      "SELECT user_id FROM sessions WHERE token = ? AND expires_at > strftime('%s','now')",
-    args: [token],
-  });
-  const id = res.rows[0]?.user_id;
-  return id === undefined ? null : Number(id);
-}
-
-// TODO R3: write a Hono middleware factory `requireAuth(db)` that reads "Authorization: Bearer <token>",
-// answers 401 when it is missing or unknown (use userIdFromToken), and otherwise stores the
-// user id with c.set("userId", id) so that the routes can use it.
 
 export type Role = "user" | "admin";
 
 export type Env = { Variables: { userId: number; role: Role; requestId: string } };
 
-export const requireAuth = (db: Db): MiddlewareHandler<Env> => async (c, next) => {
+const getJwtKey = (customSecret?: string) =>
+  new TextEncoder().encode(
+    customSecret ?? Deno.env.get("JWT_SECRET") ?? "dev-secret",
+  );
+
+export function signToken(
+  userId: number,
+  role: Role = "user",
+  expiresIn = "1h",
+  customSecret?: string,
+): Promise<string> {
+  return new SignJWT({ role })
+    .setProtectedHeader({ alg: "HS256" })
+    .setSubject(String(userId))
+    .setExpirationTime(expiresIn)
+    .sign(getJwtKey(customSecret));
+}
+
+export async function verifyToken(
+  token: string,
+): Promise<{ userId: number; role: Role } | null> {
+  try {
+    const { payload } = await jwtVerify(token, getJwtKey());
+    const userId = Number(payload.sub);
+    const role = (payload.role as Role | undefined) ?? "user";
+    if (!Number.isInteger(userId) || userId <= 0) return null;
+    return { userId, role };
+  } catch {
+    return null;
+  }
+}
+
+export const requireAuth = (): MiddlewareHandler<Env> => async (c, next) => {
   const header = c.req.header("authorization") ?? "";
   if (!header.startsWith("Bearer ")) {
     return c.json({ error: "unauthorized" }, 401);
   }
   const token = header.slice("Bearer ".length).trim();
-  const id = await userIdFromToken(db, token);
-  if (id === null) {
+  const verified = await verifyToken(token);
+  if (!verified) {
     return c.json({ error: "unauthorized" }, 401);
   }
-  const res = await db.client.execute({
-    sql: "SELECT role FROM users WHERE id = ?",
-    args: [id],
-  });
-  const role = (res.rows[0]?.role as Role | undefined) ?? null;
-  if (!role) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
-  c.set("userId", id);
-  c.set("role", role);
+  c.set("userId", verified.userId);
+  c.set("role", verified.role);
   await next();
 };
 

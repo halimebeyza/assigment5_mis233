@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
+import type { SqlitePool } from "./pool.ts";
 import { tasks, users } from "./schema.ts";
 import {
   checkPassword,
@@ -31,7 +32,11 @@ const ListQuery = z.object({
 });
 
 /** Build the whole application around a database, so tests can give it their own. */
-export type AppOptions = { kv?: Deno.Kv; onTaskDbRead?: () => void };
+export type AppOptions = {
+  kv?: Deno.Kv;
+  pool?: SqlitePool;
+  onTaskDbRead?: () => void;
+};
 export function createApp(db: Db, options: AppOptions = {}) {
   const loginFails = new Map<string, { count: number; resetAt: number }>();
   const app = new Hono<Env>();
@@ -158,6 +163,8 @@ export function createApp(db: Db, options: AppOptions = {}) {
     return Number.isInteger(n) && n > 0 ? n : null;
   };
   const kv = options.kv;
+  const withTaskDb = <R>(fn: (orm: Db["db"]) => Promise<R>): Promise<R> =>
+    options.pool ? options.pool.useDb(fn) : fn(db.db);
   const taskCacheKey = (userId: number, id: number) => ["task", userId, id] as const;
 
   app.get("/api/tasks", async (c) => {
@@ -175,17 +182,21 @@ export function createApp(db: Db, options: AppOptions = {}) {
       )
       : and(eq(tasks.userId, c.get("userId")), isNull(tasks.deletedAt));
 
-    const items = await db.db
-      .select()
-      .from(tasks)
-      .where(filter)
-      .limit(limit)
-      .offset((page - 1) * limit);
+    const { items, total } = await withTaskDb(async (orm) => {
+      const rows = await orm
+        .select()
+        .from(tasks)
+        .where(filter)
+        .limit(limit)
+        .offset((page - 1) * limit);
 
-    const [{ total }] = await db.db
-      .select({ total: count() })
-      .from(tasks)
-      .where(filter);
+      const [{ total }] = await orm
+        .select({ total: count() })
+        .from(tasks)
+        .where(filter);
+
+      return { items: rows, total };
+    });
 
     return c.json({ items, page, limit, total });
   });
@@ -197,10 +208,12 @@ export function createApp(db: Db, options: AppOptions = {}) {
       return c.json({ error: "validation failed", issues: parsed.error.issues }, 400);
     }
 
-    const [created] = await db.db
-      .insert(tasks)
-      .values({ ...parsed.data, userId: c.get("userId") })
-      .returning();
+    const [created] = await withTaskDb((orm) =>
+      orm
+        .insert(tasks)
+        .values({ ...parsed.data, userId: c.get("userId") })
+        .returning()
+    );
     return c.json(created, 201);
   });
 
@@ -216,10 +229,12 @@ export function createApp(db: Db, options: AppOptions = {}) {
     }
 
     options.onTaskDbRead?.();
-    const [task] = await db.db
-      .select()
-      .from(tasks)
-      .where(own(id, userId));
+    const [task] = await withTaskDb((orm) =>
+      orm
+        .select()
+        .from(tasks)
+        .where(own(id, userId))
+    );
     if (!task) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.set(key, task, { expireIn: 60_000 });
@@ -237,11 +252,13 @@ export function createApp(db: Db, options: AppOptions = {}) {
     }
 
     const userId = c.get("userId");
-    const [updated] = await db.db
-      .update(tasks)
-      .set(parsed.data)
-      .where(own(id, userId))
-      .returning();
+    const [updated] = await withTaskDb((orm) =>
+      orm
+        .update(tasks)
+        .set(parsed.data)
+        .where(own(id, userId))
+        .returning()
+    );
     if (!updated) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
@@ -253,11 +270,13 @@ export function createApp(db: Db, options: AppOptions = {}) {
     if (id === null) return c.json({ error: "not found" }, 404);
 
     const userId = c.get("userId");
-    const [deleted] = await db.db
-      .update(tasks)
-      .set({ deletedAt: Math.floor(Date.now() / 1000) })
-      .where(own(id, userId))
-      .returning();
+    const [deleted] = await withTaskDb((orm) =>
+      orm
+        .update(tasks)
+        .set({ deletedAt: Math.floor(Date.now() / 1000) })
+        .where(own(id, userId))
+        .returning()
+    );
     if (!deleted) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));
@@ -269,17 +288,19 @@ export function createApp(db: Db, options: AppOptions = {}) {
     if (id === null) return c.json({ error: "not found" }, 404);
 
     const userId = c.get("userId");
-    const [restored] = await db.db
-      .update(tasks)
-      .set({ deletedAt: null })
-      .where(
-        and(
-          eq(tasks.id, id),
-          eq(tasks.userId, userId),
-          isNotNull(tasks.deletedAt),
-        ),
-      )
-      .returning();
+    const [restored] = await withTaskDb((orm) =>
+      orm
+        .update(tasks)
+        .set({ deletedAt: null })
+        .where(
+          and(
+            eq(tasks.id, id),
+            eq(tasks.userId, userId),
+            isNotNull(tasks.deletedAt),
+          ),
+        )
+        .returning()
+    );
     if (!restored) return c.json({ error: "not found" }, 404);
 
     if (kv) await kv.delete(taskCacheKey(userId, id));

@@ -1,4 +1,5 @@
 // Halime Beyza Eşgünoğlu, 2024502111
+import { createSqlitePool } from "./pool.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { createDb, migrate } from "./db.ts";
@@ -14,4 +15,5 @@ Deno.cron("purge old done tasks", "0 3 * * *", async () => {
 });
 
 const kv = await Deno.openKv();
-Deno.serve({ port: config.PORT }, createApp(db, { kv }).fetch);
+const pool = await createSqlitePool(config.DATABASE_URL, 4);
+Deno.serve({ port: config.PORT }, createApp(db, { kv, pool }).fetch);

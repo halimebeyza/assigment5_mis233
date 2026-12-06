@@ -1,4 +1,4 @@
-// STUDENT NAME, STUDENT NUMBER
+// Halime Beyza Eşgünoğlu, 2024502111
 import { assertEquals } from "@std/assert";
 import { freshApp } from "./helpers.ts";
 

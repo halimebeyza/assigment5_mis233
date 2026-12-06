@@ -1,4 +1,4 @@
-// STUDENT NAME, STUDENT NUMBER
+// Halime Beyza Eşgünoğlu, 2024502111
 import { createApp } from "../src/app.ts";
 import { createDb, migrate } from "../src/db.ts";
 
